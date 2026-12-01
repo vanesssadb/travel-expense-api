@@ -9,6 +9,23 @@ API REST para registrar e acompanhar gastos de viagem em múltiplas moedas. Cada
 - **Conversão de moeda:** cada gasto é convertido para a moeda base da viagem por uma API de câmbio externa. A cotação usada fica gravada junto com o gasto.
 - **Resumo da viagem:** total gasto, total por categoria, orçamento restante, percentual usado e aviso de orçamento estourado.
 
+## Regras de negócio
+
+| Código | Regra |
+|---|---|
+| RN01 | Orçamento deve ser maior que zero. |
+| RN02 | Data final da viagem não pode ser anterior à inicial. |
+| RN03 | Valor do gasto deve ser maior que zero. |
+| RN04 | Moedas devem ser códigos ISO 4217 válidos (USD, EUR, BRL, etc.). |
+| RN05 | Se a moeda do gasto é igual à moeda base, a cotação é `1` e **não se chama a API**. |
+| RN06 | A cotação usada é gravada junto com o gasto e não muda depois. |
+| RN07 | Ultrapassar o orçamento **não bloqueia** o gasto, mas o resumo sinaliza. |
+| RN08 | Se a API de câmbio falhar, o gasto **não é salvo** e a API responde com erro claro. |
+
+## Stack e arquitetura
+
+Java 21, Spring Boot, PostgreSQL 16, Flyway para as migrations e Docker para subir o banco localmente. O código é organizado por feature (`trip`, `expense`, ...), e não por camada técnica ([ADR-001](docs/decisions/ADR-001-estrutura-pacotes-por-feature.md)).
+
 ## Modelo de dados
 
 ### `trips`
@@ -39,6 +56,31 @@ API REST para registrar e acompanhar gastos de viagem em múltiplas moedas. Cada
 | `created_at` | `TIMESTAMPTZ` | preenchido pelo banco |
 
 No Java, todos os valores monetários e cotações usam `BigDecimal`. O schema é versionado com Flyway (`src/main/resources/db/migration`).
+
+## Endpoints da API
+
+```
+POST   /api/trips
+GET    /api/trips
+GET    /api/trips/{id}
+PUT    /api/trips/{id}
+DELETE /api/trips/{id}
+
+POST   /api/trips/{tripId}/expenses
+GET    /api/trips/{tripId}/expenses?category=FOOD
+GET    /api/trips/{tripId}/expenses/{id}
+PUT    /api/trips/{tripId}/expenses/{id}
+DELETE /api/trips/{tripId}/expenses/{id}
+
+GET    /api/trips/{tripId}/summary
+```
+
+## Como executar localmente
+
+```bash
+docker compose up -d      # sobe o PostgreSQL
+./mvnw spring-boot:run    # sobe a API
+```
 
 ## Fora do escopo da v1
 
