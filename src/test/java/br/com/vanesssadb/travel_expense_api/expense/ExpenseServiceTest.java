@@ -136,6 +136,12 @@ class ExpenseServiceTest {
 
         ExpenseResponse response = expenseService.create(TRIP_ID, request("10.55", "usd"));
 
+        verify(exchangeRateProvider).getRate("USD", "BRL");
+        ArgumentCaptor<Expense> captor = ArgumentCaptor.forClass(Expense.class);
+        verify(expenseRepository).save(captor.capture());
+        assertThat(captor.getValue().getExchangeRate()).isEqualByComparingTo("5.4321");
+        assertThat(captor.getValue().getConvertedAmount()).isEqualTo(new BigDecimal("57.31"));
+
         // 10.55 * 5.4321 = 57.308655 -> 57.31 (HALF_UP)
         assertThat(response.originalCurrency()).isEqualTo("USD");
         assertThat(response.exchangeRate()).isEqualByComparingTo("5.4321");
@@ -255,6 +261,22 @@ class ExpenseServiceTest {
         assertThat(response.originalCurrency()).isEqualTo("EUR");
         assertThat(response.exchangeRate()).isEqualByComparingTo("6.1");
         assertThat(response.convertedAmount()).isEqualTo(new BigDecimal("610.00"));
+    }
+
+    @Test
+    void update_quandoApenasValorMuda_deveBuscarCotacaoNovamenteERecalcular() {
+        Trip trip = trip();
+        Expense existing = new Expense(trip, "Jantar", ExpenseCategory.FOOD, new BigDecimal("20.00"), "USD",
+                new BigDecimal("5.0000"), new BigDecimal("100.00"), EXPENSE_DATE);
+        when(tripRepository.findById(TRIP_ID)).thenReturn(Optional.of(trip));
+        when(expenseRepository.findByIdAndTripId(EXPENSE_ID, TRIP_ID)).thenReturn(Optional.of(existing));
+        when(exchangeRateProvider.getRate("USD", "BRL")).thenReturn(new BigDecimal("5.5"));
+
+        ExpenseResponse response = expenseService.update(TRIP_ID, EXPENSE_ID, request("30.00", "USD"));
+
+        verify(exchangeRateProvider).getRate("USD", "BRL");
+        assertThat(response.exchangeRate()).isEqualByComparingTo("5.5");
+        assertThat(response.convertedAmount()).isEqualTo(new BigDecimal("165.00"));
     }
 
     @Test
