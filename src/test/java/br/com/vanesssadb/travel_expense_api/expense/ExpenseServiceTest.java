@@ -2,7 +2,9 @@ package br.com.vanesssadb.travel_expense_api.expense;
 
 import br.com.vanesssadb.travel_expense_api.expense.dto.ExpenseRequest;
 import br.com.vanesssadb.travel_expense_api.expense.dto.ExpenseResponse;
+import br.com.vanesssadb.travel_expense_api.exchange.ExchangeRateProvider;
 import br.com.vanesssadb.travel_expense_api.shared.exception.BusinessRuleException;
+import br.com.vanesssadb.travel_expense_api.shared.exception.ExchangeRateUnavailableException;
 import br.com.vanesssadb.travel_expense_api.shared.exception.ResourceNotFoundException;
 import br.com.vanesssadb.travel_expense_api.trip.Trip;
 import br.com.vanesssadb.travel_expense_api.trip.TripRepository;
@@ -26,6 +28,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -43,6 +46,9 @@ class ExpenseServiceTest {
 
     @Mock
     private TripRepository tripRepository;
+
+    @Mock
+    private ExchangeRateProvider exchangeRateProvider;
 
     @InjectMocks
     private ExpenseService expenseService;
@@ -113,12 +119,37 @@ class ExpenseServiceTest {
     }
 
     @Test
-    void create_quandoMoedaDiferenteDaBase_deveLancarBusinessRuleTemporaria() {
+    void create_naMesmaMoedaBase_naoDeveChamarProvedorDeCambio() {
         when(tripRepository.findById(TRIP_ID)).thenReturn(Optional.of(trip()));
+        when(expenseRepository.save(any(Expense.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        expenseService.create(TRIP_ID, request("10.00", "BRL"));
+
+        verifyNoInteractions(exchangeRateProvider);
+    }
+
+    @Test
+    void create_emMoedaDiferente_deveBuscarCotacaoEConverterComDuasCasas() {
+        when(tripRepository.findById(TRIP_ID)).thenReturn(Optional.of(trip()));
+        when(exchangeRateProvider.getRate("USD", "BRL")).thenReturn(new BigDecimal("5.4321"));
+        when(expenseRepository.save(any(Expense.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ExpenseResponse response = expenseService.create(TRIP_ID, request("10.55", "usd"));
+
+        // 10.55 * 5.4321 = 57.308655 -> 57.31 (HALF_UP)
+        assertThat(response.originalCurrency()).isEqualTo("USD");
+        assertThat(response.exchangeRate()).isEqualByComparingTo("5.4321");
+        assertThat(response.convertedAmount()).isEqualTo(new BigDecimal("57.31"));
+    }
+
+    @Test
+    void create_quandoProvedorDeCambioFalha_naoDeveSalvar() {
+        when(tripRepository.findById(TRIP_ID)).thenReturn(Optional.of(trip()));
+        when(exchangeRateProvider.getRate("USD", "BRL"))
+                .thenThrow(new ExchangeRateUnavailableException("indisponível"));
 
         assertThatThrownBy(() -> expenseService.create(TRIP_ID, request("10.00", "USD")))
-                .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("multi-moeda");
+                .isInstanceOf(ExchangeRateUnavailableException.class);
         verify(expenseRepository, never()).save(any());
     }
 
@@ -191,6 +222,39 @@ class ExpenseServiceTest {
         assertThat(response.exchangeRate()).isEqualByComparingTo("1");
         assertThat(response.convertedAmount()).isEqualByComparingTo("250.00");
         assertThat(response.expenseDate()).isEqualTo(EXPENSE_DATE.plusDays(1));
+    }
+
+    @Test
+    void update_semMudarValorNemMoeda_devePreservarCotacaoSemChamarProvedor() {
+        Trip trip = trip();
+        Expense existing = new Expense(trip, "Jantar", ExpenseCategory.FOOD, new BigDecimal("20.00"), "USD",
+                new BigDecimal("5.0000"), new BigDecimal("100.00"), EXPENSE_DATE);
+        when(tripRepository.findById(TRIP_ID)).thenReturn(Optional.of(trip));
+        when(expenseRepository.findByIdAndTripId(EXPENSE_ID, TRIP_ID)).thenReturn(Optional.of(existing));
+
+        ExpenseRequest req = new ExpenseRequest("Jantar especial", ExpenseCategory.FOOD,
+                new BigDecimal("20.0"), "usd", EXPENSE_DATE);
+        ExpenseResponse response = expenseService.update(TRIP_ID, EXPENSE_ID, req);
+
+        verifyNoInteractions(exchangeRateProvider);
+        assertThat(response.description()).isEqualTo("Jantar especial");
+        assertThat(response.exchangeRate()).isEqualByComparingTo("5.0000");
+        assertThat(response.convertedAmount()).isEqualByComparingTo("100.00");
+    }
+
+    @Test
+    void update_quandoMoedaMuda_deveBuscarNovaCotacaoERecalcular() {
+        Trip trip = trip();
+        Expense existing = expense(trip, ExpenseCategory.FOOD, "100.00");
+        when(tripRepository.findById(TRIP_ID)).thenReturn(Optional.of(trip));
+        when(expenseRepository.findByIdAndTripId(EXPENSE_ID, TRIP_ID)).thenReturn(Optional.of(existing));
+        when(exchangeRateProvider.getRate("EUR", "BRL")).thenReturn(new BigDecimal("6.1"));
+
+        ExpenseResponse response = expenseService.update(TRIP_ID, EXPENSE_ID, request("100.00", "EUR"));
+
+        assertThat(response.originalCurrency()).isEqualTo("EUR");
+        assertThat(response.exchangeRate()).isEqualByComparingTo("6.1");
+        assertThat(response.convertedAmount()).isEqualTo(new BigDecimal("610.00"));
     }
 
     @Test
