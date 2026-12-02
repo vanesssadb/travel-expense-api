@@ -1,5 +1,6 @@
 package br.com.vanesssadb.travel_expense_api.expense;
 
+import br.com.vanesssadb.travel_expense_api.exchange.ExchangeRateProvider;
 import br.com.vanesssadb.travel_expense_api.expense.dto.ExpenseRequest;
 import br.com.vanesssadb.travel_expense_api.expense.dto.ExpenseResponse;
 import br.com.vanesssadb.travel_expense_api.shared.exception.BusinessRuleException;
@@ -10,6 +11,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Currency;
 import java.util.List;
 import java.util.Locale;
@@ -19,10 +21,13 @@ public class ExpenseService {
 
     private final ExpenseRepository expenseRepository;
     private final TripRepository tripRepository;
+    private final ExchangeRateProvider exchangeRateProvider;
 
-    public ExpenseService(ExpenseRepository expenseRepository, TripRepository tripRepository) {
+    public ExpenseService(ExpenseRepository expenseRepository, TripRepository tripRepository,
+                          ExchangeRateProvider exchangeRateProvider) {
         this.expenseRepository = expenseRepository;
         this.tripRepository = tripRepository;
+        this.exchangeRateProvider = exchangeRateProvider;
     }
 
     @Transactional
@@ -34,7 +39,7 @@ public class ExpenseService {
 
         Expense expense = new Expense(trip, request.description(), request.category(),
                 request.originalAmount(), currency, rate,
-                request.originalAmount().multiply(rate), request.expenseDate());
+                convert(request.originalAmount(), rate), request.expenseDate());
         return ExpenseResponse.from(expenseRepository.save(expense));
     }
 
@@ -66,7 +71,7 @@ public class ExpenseService {
             expense.setOriginalAmount(request.originalAmount());
             expense.setOriginalCurrency(currency);
             expense.setExchangeRate(rate);
-            expense.setConvertedAmount(request.originalAmount().multiply(rate));
+            expense.setConvertedAmount(convert(request.originalAmount(), rate));
         }
         expense.setDescription(request.description());
         expense.setCategory(request.category());
@@ -110,14 +115,16 @@ public class ExpenseService {
 
     /**
      * RN05: mesma moeda da viagem → cotação 1, sem chamada à API externa.
-     * Etapa 2: conversão entre moedas diferentes ainda não está disponível.
+     * Caso contrário, busca a cotação no provedor (falhas propagam como RN08).
      */
     private BigDecimal resolveExchangeRate(String expenseCurrency, String baseCurrency) {
         if (expenseCurrency.equals(baseCurrency)) {
             return BigDecimal.ONE;
         }
-        throw new BusinessRuleException(
-                "A conversão multi-moeda ainda não está ativa: o gasto deve estar na moeda base da viagem ("
-                        + baseCurrency + ").");
+        return exchangeRateProvider.getRate(expenseCurrency, baseCurrency);
+    }
+
+    private BigDecimal convert(BigDecimal originalAmount, BigDecimal rate) {
+        return originalAmount.multiply(rate).setScale(2, RoundingMode.HALF_UP);
     }
 }
